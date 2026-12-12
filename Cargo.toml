@@ -1,0 +1,21 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/study-core",
+    "apps/study-cli",
+    "apps/study-desktop/src-tauri",
+]
+
+[workspace.dependencies]
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", features = ["serde"] }
+thiserror = "2"
+parking_lot = "0.12"
+tokio = { version = "1", features = ["full"] }
+tracing = "0.1"
+tracing-appender = "0.2"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+clap = { version = "4", features = ["derive"] }
+tempfile = "3"

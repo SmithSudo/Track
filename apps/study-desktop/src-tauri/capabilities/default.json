@@ -1,0 +1,16 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Minimal scoped capabilities for Main, Focus, and History windows",
+  "windows": ["main", "focus", "history"],
+  "permissions": [
+    "core:default",
+    "core:event:default",
+    "core:window:allow-show",
+    "core:window:allow-hide",
+    "core:window:allow-set-focus",
+    "notification:default",
+    "dialog:default",
+    "global-shortcut:allow-is-registered"
+  ]
+}
