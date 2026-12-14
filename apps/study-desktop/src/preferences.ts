@@ -1,10 +1,8 @@
-export type ThemeMode = "light" | "soft" | "dark";
-export type LightThemeMode = "light" | "soft";
+export type ThemeMode = "light" | "dark";
 export type TableDensity = "comfortable" | "compact";
 
 export interface UiPreferences {
   theme: ThemeMode;
-  lastLightTheme: LightThemeMode;
   pomodoroMinutes: number;
   showAnalytics: boolean;
   autoArchiveCompleted: boolean;
@@ -22,21 +20,14 @@ export interface ThemeOption {
 export const THEME_OPTIONS: readonly ThemeOption[] = [
   {
     value: "light",
-    label: "Gentle Light",
+    label: "Light",
     shortLabel: "Light",
     icon: "light_mode",
     rootSurfaceClass: "bg-light-surface text-light-on-surface",
   },
   {
-    value: "soft",
-    label: "Soft Cloud",
-    shortLabel: "Soft",
-    icon: "cloud",
-    rootSurfaceClass: "bg-light-surface-container-low text-light-on-surface",
-  },
-  {
     value: "dark",
-    label: "Calm Dark",
+    label: "Dark",
     shortLabel: "Dark",
     icon: "dark_mode",
     rootSurfaceClass: "bg-dark-surface text-dark-on-surface",
@@ -45,17 +36,18 @@ export const THEME_OPTIONS: readonly ThemeOption[] = [
 
 export const THEME_SURFACE_CLASS: Record<ThemeMode, string> = {
   light: "bg-light-surface text-light-on-surface",
-  soft: "bg-light-surface-container-low text-light-on-surface",
   dark: "bg-dark-surface text-dark-on-surface",
 };
 
 export const PREFERENCES_STORAGE_KEY = "studyflow.preferences";
 export const EVENT_THEME_CHANGED = "study:theme_changed";
-export const DEFAULT_POMODORO_MINUTES = 25;
+export const DEFAULT_POMODORO_MINUTES = 30;
+export const MIN_POMODORO_MINUTES = 1;
+export const MAX_POMODORO_MINUTES = 180;
+export const POMODORO_PRESET_MINUTES = [30, 45, 60] as const;
 
 const DEFAULT_PREFERENCES: UiPreferences = {
   theme: "light",
-  lastLightTheme: "light",
   pomodoroMinutes: DEFAULT_POMODORO_MINUTES,
   showAnalytics: true,
   autoArchiveCompleted: false,
@@ -67,18 +59,33 @@ export function isTableDensity(value: unknown): value is TableDensity {
 }
 
 export function isThemeMode(value: unknown): value is ThemeMode {
-  return value === "light" || value === "soft" || value === "dark";
-}
-
-export function isLightThemeMode(value: unknown): value is LightThemeMode {
-  return value === "light" || value === "soft";
+  return value === "light" || value === "dark";
 }
 
 export function clampPomodoroMinutes(value: unknown): number {
   if (typeof value !== "number" || !Number.isFinite(value)) {
     return DEFAULT_POMODORO_MINUTES;
   }
-  return Math.min(180, Math.max(1, Math.round(value)));
+  return Math.min(
+    MAX_POMODORO_MINUTES,
+    Math.max(MIN_POMODORO_MINUTES, Math.round(value)),
+  );
+}
+
+export function parsePomodoroMinutesInput(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return null;
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed)) {
+    return null;
+  }
+  const rounded = Math.round(parsed);
+  if (rounded < MIN_POMODORO_MINUTES || rounded > MAX_POMODORO_MINUTES) {
+    return null;
+  }
+  return rounded;
 }
 
 export function loadPreferences(): UiPreferences {
@@ -93,11 +100,6 @@ export function loadPreferences(): UiPreferences {
       const theme = isThemeMode(candidate.theme)
         ? candidate.theme
         : DEFAULT_PREFERENCES.theme;
-      const lastLightTheme = isLightThemeMode(candidate.lastLightTheme)
-        ? candidate.lastLightTheme
-        : theme === "soft"
-          ? "soft"
-          : "light";
       const pomodoroMinutes = clampPomodoroMinutes(candidate.pomodoroMinutes);
       const showAnalytics =
         typeof candidate.showAnalytics === "boolean"
@@ -112,7 +114,6 @@ export function loadPreferences(): UiPreferences {
         : DEFAULT_PREFERENCES.density;
       return {
         theme,
-        lastLightTheme,
         pomodoroMinutes,
         showAnalytics,
         autoArchiveCompleted,

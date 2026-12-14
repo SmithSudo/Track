@@ -1,10 +1,10 @@
 use rusqlite::Connection;
 
 use crate::clock::Clock;
-use crate::domain::{validate_non_empty_title, UpdateItemPatch};
+use crate::domain::{validate_non_empty_title, UpdateItemPatch, UtcTimestamp};
 use crate::dto::{
-    CreateItemInput, ItemFilter, ItemSort, MutationEffects, ServiceOutcome, StudyItemDetail,
-    StudyItemSummary,
+    ArchiveCompletedResult, CreateItemInput, ItemFilter, ItemSort, MutationEffects,
+    ServiceOutcome, StudyItemDetail, StudyItemSummary,
 };
 use crate::error::CoreError;
 use crate::repo;
@@ -84,10 +84,36 @@ pub fn create_item(
         data: summary,
         effects: MutationEffects {
             backlog_item_id: Some(item_id),
+            backlog_changed: true,
             focus_changed: false,
             session_changed: false,
         },
     })
+}
+
+/// Stops any active timer on `item_id`, clears its staged focus rows, and marks it archived
+/// inside an already-open transaction.
+pub(crate) fn force_archive_item_in_tx(
+    tx: &Connection,
+    item_id: i64,
+    now: UtcTimestamp,
+) -> Result<(bool, Option<i64>), CoreError> {
+    let mut stopped_session_id = None;
+    if let Some(active) = repo::sessions::get_active_session(tx)? {
+        if active.item_id == item_id {
+            let ended_at = if now < active.started_at {
+                active.started_at
+            } else {
+                now
+            };
+            repo::sessions::close_active_session(tx, active.id, ended_at, None)?;
+            stopped_session_id = Some(active.id);
+        }
+    }
+
+    let deleted_focus = repo::focus::delete_by_item_id(tx, item_id)?;
+    repo::items::set_archived(tx, item_id, true, now)?;
+    Ok((deleted_focus > 0, stopped_session_id))
 }
 
 /// Partially updates an existing `study_items` row, bumping `updated_at` and flagging
@@ -133,6 +159,7 @@ pub fn update_item(
         data: summary,
         effects: MutationEffects {
             backlog_item_id: Some(item_id),
+            backlog_changed: true,
             focus_changed,
             session_changed,
         },
@@ -146,6 +173,18 @@ pub fn toggle_item_manual(
     item_id: i64,
     completed: bool,
 ) -> Result<ServiceOutcome<StudyItemSummary>, CoreError> {
+    toggle_item_manual_with_auto_archive(conn, clock, item_id, completed, false)
+}
+
+/// Toggles manual completion on an item with 0 subtopics and optionally archives it in the same
+/// transaction (stopping any running timer on the item and clearing staged focus rows).
+pub fn toggle_item_manual_with_auto_archive(
+    conn: &mut Connection,
+    clock: &dyn Clock,
+    item_id: i64,
+    completed: bool,
+    auto_archive: bool,
+) -> Result<ServiceOutcome<StudyItemSummary>, CoreError> {
     let now = clock.now_utc();
     let today = clock.local_today();
 
@@ -158,7 +197,15 @@ pub fn toggle_item_manual(
     }
 
     repo::items::set_manual_completed(&tx, item_id, completed, now)?;
-    let focus_changed = repo::focus::is_item_staged(&tx, item_id)?;
+    let mut focus_changed = repo::focus::is_item_staged(&tx, item_id)?;
+    let mut session_changed = false;
+
+    if completed && auto_archive && !existing.is_archived {
+        let (_focus_removed, stopped_session) = force_archive_item_in_tx(&tx, item_id, now)?;
+        focus_changed = true;
+        session_changed = stopped_session.is_some();
+    }
+
     let summary = require_item(&tx, item_id, today)?;
     tx.commit()?;
 
@@ -166,8 +213,56 @@ pub fn toggle_item_manual(
         data: summary,
         effects: MutationEffects {
             backlog_item_id: Some(item_id),
+            backlog_changed: true,
             focus_changed,
-            session_changed: false,
+            session_changed,
+        },
+    })
+}
+
+/// Batch-archives all currently completed, non-archived items in a single transaction,
+/// clearing any staged focus rows and stopping an active timer if it belongs to one of them.
+pub fn archive_completed_tasks(
+    conn: &mut Connection,
+    clock: &dyn Clock,
+) -> Result<ServiceOutcome<ArchiveCompletedResult>, CoreError> {
+    let now = clock.now_utc();
+
+    let tx = conn.transaction()?;
+    let ids = repo::items::list_completed_unarchived_ids(&tx)?;
+    if ids.is_empty() {
+        return Ok(ServiceOutcome {
+            data: ArchiveCompletedResult {
+                archived_count: 0,
+                archived_item_ids: Vec::new(),
+                stopped_session_id: None,
+            },
+            effects: MutationEffects::default(),
+        });
+    }
+
+    let mut focus_changed = false;
+    let mut stopped_session_id = None;
+    for &item_id in &ids {
+        let (focus_removed, stopped) = force_archive_item_in_tx(&tx, item_id, now)?;
+        focus_changed |= focus_removed;
+        if stopped_session_id.is_none() {
+            stopped_session_id = stopped;
+        }
+    }
+    tx.commit()?;
+
+    Ok(ServiceOutcome {
+        data: ArchiveCompletedResult {
+            archived_count: ids.len(),
+            archived_item_ids: ids,
+            stopped_session_id,
+        },
+        effects: MutationEffects {
+            backlog_item_id: None,
+            backlog_changed: true,
+            focus_changed,
+            session_changed: stopped_session_id.is_some(),
         },
     })
 }
@@ -207,6 +302,7 @@ pub fn archive_item(
         data: summary,
         effects: MutationEffects {
             backlog_item_id: Some(item_id),
+            backlog_changed: true,
             focus_changed,
             session_changed: false,
         },
@@ -249,6 +345,7 @@ pub fn delete_item(
         data: (),
         effects: MutationEffects {
             backlog_item_id: Some(item_id),
+            backlog_changed: true,
             focus_changed,
             session_changed: false,
         },

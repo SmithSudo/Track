@@ -41,12 +41,12 @@ pub fn dispatch_effects(
     effects: &MutationEffects,
     active_session: Option<ActiveSessionDto>,
 ) {
-    if let Some(item_id) = effects.backlog_item_id {
+    if effects.backlog_item_id.is_some() || effects.backlog_changed {
         if let Err(err) = app.emit(
             EVENT_BACKLOG_CHANGED,
             BacklogChangedPayload {
                 revision,
-                item_id: Some(item_id),
+                item_id: effects.backlog_item_id,
             },
         ) {
             tracing::warn!(error = %err, "failed to emit study:backlog_changed");

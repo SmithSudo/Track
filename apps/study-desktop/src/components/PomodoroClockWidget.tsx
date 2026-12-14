@@ -1,4 +1,9 @@
 import { useEffect, useRef, useState } from "react";
+import {
+  clampPomodoroMinutes,
+  MAX_POMODORO_MINUTES,
+  MIN_POMODORO_MINUTES,
+} from "../preferences";
 import type { ActiveSessionDto } from "../types";
 import { MaterialSymbol } from "./MaterialSymbol";
 
@@ -10,6 +15,7 @@ interface PomodoroClockWidgetProps {
   onStartTimer: (itemId: number, subtopicId: number | null) => Promise<void>;
   onPauseTimer: (sessionId: number, notes: string | null) => Promise<void>;
   onDiscardTimer: (sessionId: number) => Promise<void>;
+  onChangePomodoroMinutes?: (minutes: number) => void;
   onResetLocal?: () => void;
   onPomodoroComplete?: () => void;
   onNoItemToStart: () => void;
@@ -46,6 +52,7 @@ export function PomodoroClockWidget({
   onStartTimer,
   onPauseTimer,
   onDiscardTimer,
+  onChangePomodoroMinutes,
   onResetLocal,
   onPomodoroComplete,
   onNoItemToStart,
@@ -55,6 +62,11 @@ export function PomodoroClockWidget({
   const [sessionBaseOffsetSecs, setSessionBaseOffsetSecs] = useState<number>(0);
   const [lastTarget, setLastTarget] = useState<SessionTarget | null>(null);
   const [busy, setBusy] = useState<boolean>(false);
+  const [editingDuration, setEditingDuration] = useState<boolean>(false);
+  const [customMinutesText, setCustomMinutesText] = useState<string>(() =>
+    String(pomodoroMinutes),
+  );
+  const durationInputRef = useRef<HTMLInputElement | null>(null);
   const prevActiveIdRef = useRef<number | null>(activeSession?.id ?? null);
   const completedSessionIdRef = useRef<number | null>(null);
 
@@ -102,6 +114,25 @@ export function PomodoroClockWidget({
   );
 
   useEffect(() => {
+    if (!editingDuration) {
+      setCustomMinutesText(String(pomodoroMinutes));
+    }
+  }, [editingDuration, pomodoroMinutes]);
+
+  useEffect(() => {
+    if (editingDuration) {
+      durationInputRef.current?.focus();
+      durationInputRef.current?.select();
+    }
+  }, [editingDuration]);
+
+  useEffect(() => {
+    if (activeSession && currentElapsedSecs < totalPomodoroSecs) {
+      if (completedSessionIdRef.current === activeSession.id) {
+        completedSessionIdRef.current = null;
+      }
+      return;
+    }
     if (
       activeSession &&
       currentElapsedSecs >= totalPomodoroSecs &&
@@ -160,6 +191,24 @@ export function PomodoroClockWidget({
     } finally {
       setBusy(false);
     }
+  };
+
+  const commitInlineDuration = () => {
+    setEditingDuration(false);
+    if (!onChangePomodoroMinutes) return;
+    const trimmed = customMinutesText.trim();
+    if (!trimmed) {
+      setCustomMinutesText(String(pomodoroMinutes));
+      return;
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed)) {
+      setCustomMinutesText(String(pomodoroMinutes));
+      return;
+    }
+    const clamped = clampPomodoroMinutes(parsed);
+    onChangePomodoroMinutes(clamped);
+    setCustomMinutesText(String(clamped));
   };
 
   const clockLabel = formatLocalClock12h(new Date(nowMs));
@@ -227,6 +276,57 @@ export function PomodoroClockWidget({
         >
           <MaterialSymbol name="replay" className="text-[15px]" />
         </button>
+
+        {onChangePomodoroMinutes ? (
+          editingDuration ? (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                commitInlineDuration();
+              }}
+              className="inline-flex items-center gap-0.5"
+            >
+              <label htmlFor="navbar-custom-timer" className="sr-only">
+                Timer session minutes
+              </label>
+              <input
+                ref={durationInputRef}
+                id="navbar-custom-timer"
+                type="number"
+                min={MIN_POMODORO_MINUTES}
+                max={MAX_POMODORO_MINUTES}
+                step={1}
+                value={customMinutesText}
+                onChange={(e) => setCustomMinutesText(e.target.value)}
+                onBlur={commitInlineDuration}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    e.preventDefault();
+                    setCustomMinutesText(String(pomodoroMinutes));
+                    setEditingDuration(false);
+                  }
+                }}
+                className="h-5 w-11 rounded-sm border border-light-primary bg-light-surface-container-lowest px-1 text-right font-mono text-[11px] tabular-nums text-light-on-surface focus:outline-none dark:border-dark-primary dark:bg-dark-surface-container dark:text-dark-on-surface"
+              />
+              <span className="font-mono text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                m
+              </span>
+            </form>
+          ) : (
+            <button
+              type="button"
+              aria-label={`Customize timer session (${pomodoroMinutes} minutes)`}
+              title="Click to customize timer session"
+              onClick={() => {
+                setCustomMinutesText(String(pomodoroMinutes));
+                setEditingDuration(true);
+              }}
+              className="inline-flex h-5 items-center rounded-sm px-1 font-mono text-[11px] tabular-nums text-light-on-surface-variant transition-state-change hover:bg-light-surface-container-high hover:text-light-on-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary dark:text-dark-on-surface-variant dark:hover:bg-dark-surface-container-high dark:hover:text-dark-on-surface dark:focus-visible:ring-dark-primary"
+            >
+              {pomodoroMinutes}m
+            </button>
+          )
+        ) : null}
       </div>
     </div>
   );

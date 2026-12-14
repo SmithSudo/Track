@@ -27,7 +27,7 @@ import {
 
 export function FocusApp() {
   const { shouldApply, isNewerEvent } = useRevisionGuard();
-  const { rootSurfaceClass } = useTheme();
+  const { rootSurfaceClass, autoArchiveCompleted } = useTheme();
 
   const [queue, setQueue] = useState<FocusQueueView | null>(null);
   const [expandedItemSubtopics, setExpandedItemSubtopics] = useState<
@@ -152,15 +152,19 @@ export function FocusApp() {
   const handleCheckoffEntry = async (entry: FocusEntryDto) => {
     try {
       if (entry.subtopic) {
+        const nextCompleted = !entry.subtopic.is_completed;
         const res = await api.toggleSubtopic(
           entry.subtopic.id,
-          !entry.subtopic.is_completed,
+          nextCompleted,
+          nextCompleted && autoArchiveCompleted,
         );
         shouldApply(res.revision);
       } else {
+        const nextCompleted = !entry.item.effective_completed;
         const res = await api.toggleItemManual(
           entry.item.id,
-          !entry.item.effective_completed,
+          nextCompleted,
+          nextCompleted && autoArchiveCompleted,
         );
         shouldApply(res.revision);
       }
@@ -175,7 +179,12 @@ export function FocusApp() {
     sub: SubtopicDto,
   ) => {
     try {
-      const res = await api.toggleSubtopic(sub.id, !sub.is_completed);
+      const nextCompleted = !sub.is_completed;
+      const res = await api.toggleSubtopic(
+        sub.id,
+        nextCompleted,
+        nextCompleted && autoArchiveCompleted,
+      );
       shouldApply(res.revision);
       await fetchFocus();
       await refreshExpandedItems([itemId]);

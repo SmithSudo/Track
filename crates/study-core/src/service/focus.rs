@@ -128,6 +128,7 @@ pub fn stage_for_focus(
         data: view,
         effects: MutationEffects {
             backlog_item_id: None,
+            backlog_changed: false,
             focus_changed: true,
             session_changed: false,
         },
@@ -166,6 +167,7 @@ pub fn set_focus_bucket(
         data: view,
         effects: MutationEffects {
             backlog_item_id: None,
+            backlog_changed: false,
             focus_changed: true,
             session_changed: false,
         },
@@ -200,6 +202,7 @@ pub fn reorder_focus_queue(
         data: view,
         effects: MutationEffects {
             backlog_item_id: None,
+            backlog_changed: false,
             focus_changed: true,
             session_changed: false,
         },
@@ -231,6 +234,7 @@ pub fn remove_from_focus(
         data: view,
         effects: MutationEffects {
             backlog_item_id: None,
+            backlog_changed: false,
             focus_changed: true,
             session_changed: false,
         },
@@ -247,6 +251,7 @@ pub fn clear_focus_queue(conn: &mut Connection) -> Result<ServiceOutcome<()>, Co
         data: (),
         effects: MutationEffects {
             backlog_item_id: None,
+            backlog_changed: false,
             focus_changed: true,
             session_changed: false,
         },

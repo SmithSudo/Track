@@ -437,7 +437,7 @@ Every command returning domain data returns `Revisioned<T> { revision: u64, data
 }
 ```
 
-### Command Surface (26 Commands)
+### Command Surface (27 Commands)
 
 | Domain | Command | Key Inputs | Return DTO | Transaction, Guards & Side Effects |
 | --- | --- | --- | --- | --- |
@@ -445,11 +445,12 @@ Every command returning domain data returns `Revisioned<T> { revision: u64, data
 | **Backlog** | `get_item_detail` | `item_id` | `Revisioned<StudyItemDetail>` | Effective summary + ordered `Vec<Subtopic>` + recent sessions |
 | **Backlog** | `create_item` | `title`, `category`, `priority`, `deadline?`, `notes?`, `initial_subtopics` | `Revisioned<StudyItemSummary>` | Unicode-trim validates titles; inserts parent + subtopics atomically |
 | **Backlog** | `update_item` | `item_id`, `UpdateItemPatch` | `Revisioned<StudyItemSummary>` | `Option<T>` for non-nulls, `Patch<T>` for nullables; bumps `updated_at`; refreshes tray if active |
-| **Backlog** | `toggle_item_manual` | `item_id`, `completed` | `Revisioned<StudyItemSummary>` | Allowed only when `total_subtopics == 0` (else `CONFLICT`); bumps `updated_at` |
+| **Backlog** | `toggle_item_manual` | `item_id`, `completed`, `auto_archive?` | `Revisioned<StudyItemSummary>` | Allowed only when `total_subtopics == 0` (else `CONFLICT`); when `completed && auto_archive`, stops any active timer on the item, clears `focus_queue`, and archives in the same transaction |
 | **Backlog** | `archive_item` | `item_id`, `archived` | `Revisioned<StudyItemSummary>` | Returns `CONFLICT` if item has an active session; removes from `focus_queue` when archiving; bumps `updated_at` |
+| **Backlog** | `archive_completed_tasks` | *(none)* | `Revisioned<ArchiveCompletedResult>` | Single transaction batch-archiving all unarchived items with `effective_completed = 1`, clearing their `focus_queue` rows and stopping any active timer on them |
 | **Backlog** | `delete_item` | `item_id` | `Revisioned<()>` | Hard deletes item (blocked with `CONFLICT` only if a timer is currently active on it); preserves `study_sessions` history independently (`item_id = NULL` with snapshot metadata) |
 | **Subtopics** | `add_subtopic` | `item_id`, `title` | `Revisioned<StudyItemSummary>` | Appends at `MAX(sort_order) + 1`, resets `manual_completed = 0, manual_completed_at = NULL`, bumps parent `updated_at` |
-| **Subtopics** | `toggle_subtopic` | `subtopic_id`, `completed` | `Revisioned<StudyItemSummary>` | Updates `is_completed` + `completed_at`, bumps parent `updated_at` |
+| **Subtopics** | `toggle_subtopic` | `subtopic_id`, `completed`, `auto_archive?` | `Revisioned<StudyItemSummary>` | Updates `is_completed` + `completed_at`, bumps parent `updated_at`; when `completed && auto_archive` completes the parent item, stops any active timer on the parent, clears `focus_queue`, and archives in the same transaction |
 | **Subtopics** | `reorder_subtopics` | `item_id`, `ordered_ids` | `Revisioned<Vec<Subtopic>>` | Validates exact set equality and no duplicates; updates `sort_order` + parent `updated_at` |
 | **Subtopics** | `delete_subtopic` | `subtopic_id` | `Revisioned<StudyItemSummary>` | Deletes subtopic (nulls `sessions.subtopic_id`, cascades `focus_queue`), bumps parent `updated_at`, refreshes tray if active |
 | **Focus** | `get_focus_queue` | *(none)* | `Revisioned<FocusQueueView>` | Pure read filtering `selected_date = today` + live completion + active session + clamped daily seconds |
@@ -476,10 +477,11 @@ Every command returning domain data returns `Revisioned<T> { revision: u64, data
 
 | Mutation | Events Emitted | `active_session_tx` Refresh? |
 | --- | --- | --- |
-| `create_item`, `toggle_item_manual`, `add_subtopic`, `reorder_subtopics` | `backlog_changed` (+ `focus_changed` if item is staged) | No |
+| `create_item`, `add_subtopic`, `reorder_subtopics` | `backlog_changed` (+ `focus_changed` if item is staged) | No |
 | `update_item` | `backlog_changed` (+ `focus_changed` if staged; + `session_changed` if active) | **Yes**, if item is active |
-| `toggle_subtopic` | `backlog_changed` (+ `focus_changed` if item/subtopic is staged) | No |
+| `toggle_item_manual`, `toggle_subtopic` | `backlog_changed` (+ `focus_changed` if staged/auto-archived; + `session_changed` if active timer stopped) | **Yes**, if auto-archived with active timer |
 | `archive_item` | `backlog_changed`, `focus_changed` | No (blocked while active) |
+| `archive_completed_tasks` | `backlog_changed` (+ `focus_changed` if any staged; + `session_changed` if active timer stopped) | **Yes**, if an active timer was stopped |
 | `delete_item` | `backlog_changed`, `focus_changed` | No (blocked while active) |
 | `delete_subtopic` | `backlog_changed` (+ `focus_changed` if cascaded; + `session_changed` if active subtopic was nulled) | **Yes**, if active session referenced deleted subtopic |
 | `stage_for_focus`, `set_focus_bucket`, `reorder_focus_queue`, `remove_from_focus`, `clear_focus_queue`, midnight rollover | `focus_changed` | No |

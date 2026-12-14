@@ -64,6 +64,7 @@ pub fn run() {
             commands::backlog::update_item,
             commands::backlog::toggle_item_manual,
             commands::backlog::archive_item,
+            commands::backlog::archive_completed_tasks,
             commands::backlog::delete_item,
             commands::subtopics::add_subtopic,
             commands::subtopics::toggle_subtopic,

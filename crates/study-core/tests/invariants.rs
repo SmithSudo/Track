@@ -651,3 +651,201 @@ fn mutation_effects_flag_cross_domain_updates() {
     assert_eq!(active_after.subtopic_id, None);
     assert_eq!(active_after.subtopic_title, None);
 }
+
+#[test]
+fn archive_completed_tasks_sweeps_both_manual_and_subtopic_completed_items() {
+    let clock = fixed_clock_utc(2026, 12, 10, 12, 0, 0);
+    let mut conn = open_in_memory(&clock).unwrap();
+
+    // 1. Manual item completed (staged in Now, with active timer running).
+    let done_manual_id = create_basic_item(&mut conn, &clock, "Done Manual", ItemCategory::Topic);
+    items::toggle_item_manual(&mut conn, &clock, done_manual_id, true).unwrap();
+    focus::stage_for_focus(&mut conn, &clock, done_manual_id, None, FocusBucket::Now).unwrap();
+    let active = sessions::start_session(&mut conn, &clock, done_manual_id, None)
+        .unwrap()
+        .data;
+
+    // 2. Item with all subtopics completed (staged in Today).
+    let done_subs = items::create_item(
+        &mut conn,
+        &clock,
+        CreateItemInput {
+            title: "Done Subs".into(),
+            category: ItemCategory::Project,
+            priority: 3,
+            deadline: None,
+            notes: None,
+            initial_subtopics: vec!["S1".into(), "S2".into()],
+        },
+    )
+    .unwrap()
+    .data;
+    let subs = items::get_item_detail(&conn, &clock, done_subs.id)
+        .unwrap()
+        .subtopics;
+    subtopics::toggle_subtopic(&mut conn, &clock, subs[0].id, true).unwrap();
+    subtopics::toggle_subtopic(&mut conn, &clock, subs[1].id, true).unwrap();
+    focus::stage_for_focus(&mut conn, &clock, done_subs.id, None, FocusBucket::Today).unwrap();
+
+    // 3. Open manual item (must stay active).
+    let open_manual_id = create_basic_item(&mut conn, &clock, "Open Manual", ItemCategory::Skill);
+    focus::stage_for_focus(&mut conn, &clock, open_manual_id, None, FocusBucket::Today).unwrap();
+
+    // 4. Partially completed item (must stay active).
+    let partial_subs = items::create_item(
+        &mut conn,
+        &clock,
+        CreateItemInput {
+            title: "Partial Subs".into(),
+            category: ItemCategory::Topic,
+            priority: 2,
+            deadline: None,
+            notes: None,
+            initial_subtopics: vec!["P1".into(), "P2".into()],
+        },
+    )
+    .unwrap()
+    .data;
+    let p_subs = items::get_item_detail(&conn, &clock, partial_subs.id)
+        .unwrap()
+        .subtopics;
+    subtopics::toggle_subtopic(&mut conn, &clock, p_subs[0].id, true).unwrap();
+
+    clock.advance(chrono::Duration::minutes(10));
+    let outcome = items::archive_completed_tasks(&mut conn, &clock).unwrap();
+
+    assert_eq!(outcome.data.archived_count, 2);
+    assert_eq!(
+        outcome.data.archived_item_ids,
+        vec![done_manual_id, done_subs.id]
+    );
+    assert_eq!(outcome.data.stopped_session_id, Some(active.id));
+    assert!(outcome.effects.backlog_changed);
+    assert!(outcome.effects.focus_changed);
+    assert!(outcome.effects.session_changed);
+
+    // Active timer was stopped cleanly.
+    assert!(sessions::get_active_session(&conn).unwrap().is_none());
+
+    // Only the open and partial items remain active.
+    let active_list = items::list_items(
+        &conn,
+        &clock,
+        &ItemFilter {
+            category: None,
+            archived: false,
+            completed: None,
+        },
+        ItemSort::PriorityDeadline,
+    )
+    .unwrap();
+    let active_ids: Vec<i64> = active_list.iter().map(|i| i.id).collect();
+    assert_eq!(active_ids.len(), 2);
+    assert!(active_ids.contains(&open_manual_id));
+    assert!(active_ids.contains(&partial_subs.id));
+
+    // Archived list contains both swept items.
+    let archived_list = items::list_items(
+        &conn,
+        &clock,
+        &ItemFilter {
+            category: None,
+            archived: true,
+            completed: None,
+        },
+        ItemSort::PriorityDeadline,
+    )
+    .unwrap();
+    let archived_ids: Vec<i64> = archived_list.iter().map(|i| i.id).collect();
+    assert!(archived_ids.contains(&done_manual_id));
+    assert!(archived_ids.contains(&done_subs.id));
+
+    // Focus queue keeps only open_manual_id.
+    let queue = focus::get_focus_queue(&conn, &clock).unwrap();
+    assert!(queue.now.is_empty());
+    assert_eq!(queue.today.len(), 1);
+    assert_eq!(queue.today[0].item.id, open_manual_id);
+
+    // Second sweep is a clean no-op.
+    let second = items::archive_completed_tasks(&mut conn, &clock).unwrap();
+    assert_eq!(second.data.archived_count, 0);
+    assert!(!second.effects.backlog_changed);
+    assert!(!second.effects.focus_changed);
+    assert!(!second.effects.session_changed);
+}
+
+#[test]
+fn real_time_auto_archive_on_manual_and_last_subtopic_completion() {
+    let clock = fixed_clock_utc(2026, 12, 10, 12, 0, 0);
+    let mut conn = open_in_memory(&clock).unwrap();
+
+    // Manual item with active timer and focus staging completes with auto_archive = true.
+    let manual_id = create_basic_item(&mut conn, &clock, "Manual Auto", ItemCategory::Skill);
+    focus::stage_for_focus(&mut conn, &clock, manual_id, None, FocusBucket::Now).unwrap();
+    sessions::start_session(&mut conn, &clock, manual_id, None).unwrap();
+
+    clock.advance(chrono::Duration::minutes(5));
+    let manual_res =
+        items::toggle_item_manual_with_auto_archive(&mut conn, &clock, manual_id, true, true)
+            .unwrap();
+    assert!(manual_res.data.effective_completed);
+    assert!(manual_res.data.is_archived);
+    assert!(manual_res.effects.focus_changed);
+    assert!(manual_res.effects.session_changed);
+    assert!(sessions::get_active_session(&conn).unwrap().is_none());
+    assert!(focus::get_focus_queue(&conn, &clock).unwrap().now.is_empty());
+
+    // Multi-subtopic item: completing first subtopic leaves item active; last subtopic archives it.
+    let parent = items::create_item(
+        &mut conn,
+        &clock,
+        CreateItemInput {
+            title: "Subtopic Auto".into(),
+            category: ItemCategory::Project,
+            priority: 3,
+            deadline: None,
+            notes: None,
+            initial_subtopics: vec!["First".into(), "Second".into()],
+        },
+    )
+    .unwrap()
+    .data;
+    let subs = items::get_item_detail(&conn, &clock, parent.id)
+        .unwrap()
+        .subtopics;
+    focus::stage_for_focus(&mut conn, &clock, parent.id, Some(subs[1].id), FocusBucket::Today)
+        .unwrap();
+    sessions::start_session(&mut conn, &clock, parent.id, Some(subs[1].id)).unwrap();
+
+    clock.advance(chrono::Duration::minutes(2));
+    let first_res =
+        subtopics::toggle_subtopic_with_auto_archive(&mut conn, &clock, subs[0].id, true, true)
+            .unwrap();
+    assert!(!first_res.data.effective_completed);
+    assert!(!first_res.data.is_archived);
+    assert!(sessions::get_active_session(&conn).unwrap().is_some());
+
+    clock.advance(chrono::Duration::minutes(3));
+    let second_res =
+        subtopics::toggle_subtopic_with_auto_archive(&mut conn, &clock, subs[1].id, true, true)
+            .unwrap();
+    assert!(second_res.data.effective_completed);
+    assert!(second_res.data.is_archived);
+    assert!(second_res.effects.focus_changed);
+    assert!(second_res.effects.session_changed);
+    assert!(sessions::get_active_session(&conn).unwrap().is_none());
+    assert!(focus::get_focus_queue(&conn, &clock).unwrap().today.is_empty());
+
+    // Subtopic completion timestamps remain intact for weekly analytics after archiving.
+    let detail_after = items::get_item_detail(&conn, &clock, parent.id).unwrap();
+    assert!(detail_after.item.is_archived);
+    assert!(detail_after
+        .subtopics
+        .iter()
+        .all(|s| s.is_completed && s.completed_at.is_some()));
+
+    // Manual restore leaves item unarchived without erasing subtopic timestamps.
+    let restored = items::archive_item(&mut conn, &clock, parent.id, false).unwrap();
+    assert!(!restored.data.is_archived);
+    assert!(restored.data.effective_completed);
+}

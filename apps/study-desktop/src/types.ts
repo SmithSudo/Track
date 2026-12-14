@@ -139,6 +139,12 @@ export interface BackupReport {
   created_at: string;
 }
 
+export interface ArchiveCompletedResult {
+  archived_count: number;
+  archived_item_ids: number[];
+  stopped_session_id: number | null;
+}
+
 export const EVENT_BACKLOG_CHANGED = "study:backlog_changed";
 export const EVENT_FOCUS_CHANGED = "study:focus_changed";
 export const EVENT_SESSION_CHANGED = "study:session_changed";

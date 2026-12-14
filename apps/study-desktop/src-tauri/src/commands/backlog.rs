@@ -1,6 +1,9 @@
 use chrono::NaiveDate;
 use study_core::domain::{ItemCategory, UpdateItemPatch};
-use study_core::dto::{CreateItemInput, ItemFilter, ItemSort, StudyItemDetail, StudyItemSummary};
+use study_core::dto::{
+    ArchiveCompletedResult, CreateItemInput, ItemFilter, ItemSort, StudyItemDetail,
+    StudyItemSummary,
+};
 use study_core::service::items;
 use tauri::{AppHandle, State};
 
@@ -76,10 +79,30 @@ pub async fn toggle_item_manual(
     state: State<'_, AppState>,
     item_id: i64,
     completed: bool,
+    auto_archive: Option<bool>,
 ) -> Result<Revisioned<StudyItemSummary>, ApiError> {
+    let auto_archive = auto_archive.unwrap_or(false);
     state
         .write_db(&app, move |conn, clock| {
-            items::toggle_item_manual(conn, clock, item_id, completed)
+            items::toggle_item_manual_with_auto_archive(
+                conn,
+                clock,
+                item_id,
+                completed,
+                auto_archive,
+            )
+        })
+        .await
+}
+
+#[tauri::command]
+pub async fn archive_completed_tasks(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Revisioned<ArchiveCompletedResult>, ApiError> {
+    state
+        .write_db(&app, move |conn, clock| {
+            items::archive_completed_tasks(conn, clock)
         })
         .await
 }

@@ -26,10 +26,18 @@ pub async fn toggle_subtopic(
     state: State<'_, AppState>,
     subtopic_id: i64,
     completed: bool,
+    auto_archive: Option<bool>,
 ) -> Result<Revisioned<StudyItemSummary>, ApiError> {
+    let auto_archive = auto_archive.unwrap_or(false);
     state
         .write_db(&app, move |conn, clock| {
-            subtopics::toggle_subtopic(conn, clock, subtopic_id, completed)
+            subtopics::toggle_subtopic_with_auto_archive(
+                conn,
+                clock,
+                subtopic_id,
+                completed,
+                auto_archive,
+            )
         })
         .await
 }

@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type {
   ActiveSessionDto,
   ApiError,
+  ArchiveCompletedResult,
   BackupFormat,
   BackupReport,
   CreateItemInput,
@@ -91,8 +92,9 @@ export function updateItem(
 export function toggleItemManual(
   itemId: number,
   completed: boolean,
+  autoArchive = false,
 ): Promise<Revisioned<StudyItemSummary>> {
-  return invoke("toggle_item_manual", { itemId, completed });
+  return invoke("toggle_item_manual", { itemId, completed, autoArchive });
 }
 
 export function archiveItem(
@@ -100,6 +102,12 @@ export function archiveItem(
   archived: boolean,
 ): Promise<Revisioned<StudyItemSummary>> {
   return invoke("archive_item", { itemId, archived });
+}
+
+export function archiveCompletedTasks(): Promise<
+  Revisioned<ArchiveCompletedResult>
+> {
+  return invoke("archive_completed_tasks");
 }
 
 export function deleteItem(itemId: number): Promise<Revisioned<null>> {
@@ -116,8 +124,9 @@ export function addSubtopic(
 export function toggleSubtopic(
   subtopicId: number,
   completed: boolean,
+  autoArchive = false,
 ): Promise<Revisioned<StudyItemSummary>> {
-  return invoke("toggle_subtopic", { subtopicId, completed });
+  return invoke("toggle_subtopic", { subtopicId, completed, autoArchive });
 }
 
 export function reorderSubtopics(

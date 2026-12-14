@@ -114,6 +114,7 @@ pub fn start_session(
         data: active,
         effects: MutationEffects {
             backlog_item_id: None,
+            backlog_changed: false,
             focus_changed: true,
             session_changed: true,
         },
@@ -176,6 +177,7 @@ pub fn stop_session(
         },
         effects: MutationEffects {
             backlog_item_id: None,
+            backlog_changed: false,
             focus_changed: true,
             session_changed: true,
         },
@@ -238,6 +240,7 @@ pub fn trim_active_session(
         data: updated.into_dto(now),
         effects: MutationEffects {
             backlog_item_id: None,
+            backlog_changed: false,
             focus_changed: true,
             session_changed: true,
         },
@@ -268,6 +271,7 @@ pub fn discard_active_session(
         data: (),
         effects: MutationEffects {
             backlog_item_id: None,
+            backlog_changed: false,
             focus_changed: true,
             session_changed: true,
         },

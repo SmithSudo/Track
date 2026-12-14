@@ -94,13 +94,8 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
           const nextDensity = isTableDensity(event.payload?.density)
             ? event.payload.density
             : prev.density;
-          const nextLastLight =
-            nextTheme === "light" || nextTheme === "soft"
-              ? nextTheme
-              : prev.lastLightTheme;
           return {
             theme: nextTheme,
-            lastLightTheme: nextLastLight,
             pomodoroMinutes: nextPomodoro,
             showAnalytics: nextShowAnalytics,
             autoArchiveCompleted: nextAutoArchive,
@@ -152,10 +147,6 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       updatePrefs((prev) => ({
         ...prev,
         theme: nextTheme,
-        lastLightTheme:
-          nextTheme === "light" || nextTheme === "soft"
-            ? nextTheme
-            : prev.lastLightTheme,
       }));
     },
     [updatePrefs],
@@ -163,8 +154,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 
   const toggleDarkMode = useCallback(() => {
     updatePrefs((prev) => {
-      const nextTheme: ThemeMode =
-        prev.theme === "dark" ? prev.lastLightTheme : "dark";
+      const nextTheme: ThemeMode = prev.theme === "dark" ? "light" : "dark";
       return {
         ...prev,
         theme: nextTheme,

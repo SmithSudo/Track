@@ -58,7 +58,8 @@ export function TopNavbar({
   onOpenFocusWindow,
   onOpenSettings,
 }: TopNavbarProps) {
-  const { theme, pomodoroMinutes, toggleDarkMode } = useTheme();
+  const { theme, pomodoroMinutes, setPomodoroMinutes, toggleDarkMode } =
+    useTheme();
   const isDark = theme === "dark";
 
   return (
@@ -152,6 +153,7 @@ export function TopNavbar({
             onStartTimer={onStartTimer}
             onPauseTimer={onPauseTimer}
             onDiscardTimer={onDiscardTimer}
+            onChangePomodoroMinutes={setPomodoroMinutes}
             onResetLocal={onResetLocal}
             onPomodoroComplete={onPomodoroComplete}
             onNoItemToStart={onNoItemToStart}

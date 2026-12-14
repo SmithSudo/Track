@@ -5,6 +5,7 @@ use crate::domain::validate_non_empty_title;
 use crate::dto::{MutationEffects, ServiceOutcome, StudyItemSummary, SubtopicDto};
 use crate::error::CoreError;
 use crate::repo;
+use crate::service::items::force_archive_item_in_tx;
 use crate::service::{require_item, require_subtopic, verify_exact_id_set};
 
 /// Appends a new subtopic, unconditionally clears manual completion on the parent (0 -> N -> 0 rule),
@@ -34,6 +35,7 @@ pub fn add_subtopic(
         data: summary,
         effects: MutationEffects {
             backlog_item_id: Some(item_id),
+            backlog_changed: true,
             focus_changed,
             session_changed: false,
         },
@@ -47,6 +49,19 @@ pub fn toggle_subtopic(
     subtopic_id: i64,
     completed: bool,
 ) -> Result<ServiceOutcome<StudyItemSummary>, CoreError> {
+    toggle_subtopic_with_auto_archive(conn, clock, subtopic_id, completed, false)
+}
+
+/// Toggles completion on a subtopic and, when `auto_archive` is enabled and all subtopics of the
+/// parent item are now complete, archives the parent in the same transaction (stopping any running
+/// timer on the item and clearing staged focus rows).
+pub fn toggle_subtopic_with_auto_archive(
+    conn: &mut Connection,
+    clock: &dyn Clock,
+    subtopic_id: i64,
+    completed: bool,
+    auto_archive: bool,
+) -> Result<ServiceOutcome<StudyItemSummary>, CoreError> {
     let now = clock.now_utc();
     let today = clock.local_today();
 
@@ -55,16 +70,27 @@ pub fn toggle_subtopic(
     repo::subtopics::set_subtopic_completed(&tx, subtopic_id, completed, now)?;
     repo::items::bump_updated_at(&tx, subtopic.item_id, now)?;
 
-    let focus_changed = repo::focus::is_item_staged(&tx, subtopic.item_id)?;
-    let summary = require_item(&tx, subtopic.item_id, today)?;
+    let mut focus_changed = repo::focus::is_item_staged(&tx, subtopic.item_id)?;
+    let mut session_changed = false;
+    let mut summary = require_item(&tx, subtopic.item_id, today)?;
+
+    if completed && auto_archive && summary.effective_completed && !summary.is_archived {
+        let (_focus_removed, stopped_session) =
+            force_archive_item_in_tx(&tx, subtopic.item_id, now)?;
+        focus_changed = true;
+        session_changed = stopped_session.is_some();
+        summary = require_item(&tx, subtopic.item_id, today)?;
+    }
+
     tx.commit()?;
 
     Ok(ServiceOutcome {
         data: summary,
         effects: MutationEffects {
             backlog_item_id: Some(subtopic.item_id),
+            backlog_changed: true,
             focus_changed,
-            session_changed: false,
+            session_changed,
         },
     })
 }
@@ -97,6 +123,7 @@ pub fn reorder_subtopics(
         data: updated,
         effects: MutationEffects {
             backlog_item_id: Some(item_id),
+            backlog_changed: true,
             focus_changed,
             session_changed: false,
         },
@@ -130,6 +157,7 @@ pub fn delete_subtopic(
         data: summary,
         effects: MutationEffects {
             backlog_item_id: Some(item_id),
+            backlog_changed: true,
             focus_changed,
             session_changed,
         },

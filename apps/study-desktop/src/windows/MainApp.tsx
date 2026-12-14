@@ -100,8 +100,13 @@ interface ToastMessage {
 
 export function MainApp() {
   const { shouldApply, isNewerEvent } = useRevisionGuard();
-  const { rootSurfaceClass, showAnalytics, autoArchiveCompleted, density } =
-    useTheme();
+  const {
+    rootSurfaceClass,
+    showAnalytics,
+    autoArchiveCompleted,
+    setAutoArchiveCompleted,
+    density,
+  } = useTheme();
 
   const [categoryFilter, setCategoryFilter] = useState<ItemCategory | null>(
     null,
@@ -130,20 +135,27 @@ export function MainApp() {
   const [pendingDeleteItem, setPendingDeleteItem] =
     useState<StudyItemSummary | null>(null);
   const [settingsModalOpen, setSettingsModalOpen] = useState<boolean>(false);
+  const [autoArchiveNotice, setAutoArchiveNotice] = useState<string | null>(
+    null,
+  );
   const [toast, setToast] = useState<ToastMessage | null>(null);
 
   const analyticsSeqRef = useRef<number>(0);
   const subtopicsSeqRef = useRef<number>(0);
   const toastTimerRef = useRef<number | null>(null);
+  const suppressDoneToastRef = useRef<boolean>(false);
+  const startupAutoArchiveRef = useRef<boolean>(false);
 
   const pushToast = useCallback((kind: "error" | "info", text: string) => {
     if (toastTimerRef.current !== null) {
       window.clearTimeout(toastTimerRef.current);
     }
+    suppressDoneToastRef.current = false;
     setToast({ kind, text });
     toastTimerRef.current = window.setTimeout(() => {
       setToast(null);
       toastTimerRef.current = null;
+      suppressDoneToastRef.current = false;
     }, 2400);
   }, []);
 
@@ -213,20 +225,31 @@ export function MainApp() {
     }
     const seq = ++analyticsSeqRef.current;
     try {
-      const res = await api.listItems(
-        {
-          category: null,
-          archived: false,
-          completed: null,
-        },
-        "priority_deadline",
-      );
+      const [activeRes, archivedRes] = await Promise.all([
+        api.listItems(
+          {
+            category: null,
+            archived: false,
+            completed: null,
+          },
+          "priority_deadline",
+        ),
+        api.listItems(
+          {
+            category: null,
+            archived: true,
+            completed: null,
+          },
+          "priority_deadline",
+        ),
+      ]);
       if (seq !== analyticsSeqRef.current) {
         return;
       }
-      setActiveItems(res.data);
+      setActiveItems(activeRes.data);
 
-      const itemsWithDone = res.data.filter(
+      // Keep Weekly Completion counting completed subtopics even after their parent task is archived.
+      const itemsWithDone = [...activeRes.data, ...archivedRes.data].filter(
         (item) => item.completed_subtopics > 0,
       );
       if (itemsWithDone.length === 0) {
@@ -345,6 +368,38 @@ export function MainApp() {
   useEffect(() => {
     void fetchActive();
   }, [fetchActive]);
+
+  useEffect(() => {
+    if (startupAutoArchiveRef.current) {
+      return;
+    }
+    startupAutoArchiveRef.current = true;
+    if (!autoArchiveCompleted) {
+      return;
+    }
+
+    void (async () => {
+      try {
+        const res = await api.archiveCompletedTasks();
+        if (shouldApply(res.revision) && res.data.archived_count > 0) {
+          await Promise.all([
+            fetchBacklog(),
+            fetchFocusQueue(),
+            fetchActive(),
+          ]);
+        }
+      } catch (err) {
+        showError(err);
+      }
+    })();
+  }, [
+    autoArchiveCompleted,
+    fetchActive,
+    fetchBacklog,
+    fetchFocusQueue,
+    shouldApply,
+    showError,
+  ]);
 
   useEffect(() => {
     const unlistenPromises = [
@@ -525,20 +580,107 @@ export function MainApp() {
     }
   };
 
+  const syncArchivedItemsLocally = useCallback(
+    (archivedIds: number[], stoppedSessionId: number | null) => {
+      if (archivedIds.length === 0) {
+        return;
+      }
+      const archivedSet = new Set(archivedIds);
+      if (!archivedFilter) {
+        setItems((prev) => prev.filter((row) => !archivedSet.has(row.id)));
+      }
+      setActiveItems((prev) => prev.filter((row) => !archivedSet.has(row.id)));
+      if (
+        detailOpen &&
+        selectedItemId !== null &&
+        archivedSet.has(selectedItemId) &&
+        !archivedFilter
+      ) {
+        setDetailOpen(false);
+        setSelectedItemId(null);
+        setDetail(null);
+      }
+      setActiveSession((prev) => {
+        if (!prev) return prev;
+        if (
+          (stoppedSessionId !== null && prev.id === stoppedSessionId) ||
+          archivedSet.has(prev.item_id)
+        ) {
+          return null;
+        }
+        return prev;
+      });
+    },
+    [archivedFilter, detailOpen, selectedItemId],
+  );
+
+  const handleToggleAutoArchive = useCallback(
+    async (enabled: boolean) => {
+      setAutoArchiveCompleted(enabled);
+      if (!enabled) {
+        setAutoArchiveNotice(null);
+        return;
+      }
+
+      try {
+        const res = await api.archiveCompletedTasks();
+        const { archived_count, archived_item_ids, stopped_session_id } =
+          res.data;
+        if (shouldApply(res.revision) && archived_count > 0) {
+          syncArchivedItemsLocally(archived_item_ids, stopped_session_id);
+        }
+        await Promise.all([fetchBacklog(), fetchFocusQueue(), fetchActive()]);
+        const text =
+          archived_count > 0
+            ? `Auto-archive enabled — moved ${archived_count} completed ${
+                archived_count === 1 ? "task" : "tasks"
+              } to Archived`
+            : "Auto-archive enabled";
+        setAutoArchiveNotice(text);
+        showInfo(text);
+        suppressDoneToastRef.current = true;
+      } catch (err) {
+        showError(err);
+      }
+    },
+    [
+      fetchActive,
+      fetchBacklog,
+      fetchFocusQueue,
+      setAutoArchiveCompleted,
+      shouldApply,
+      showError,
+      showInfo,
+      syncArchivedItemsLocally,
+    ],
+  );
+
   const handleToggleManual = async (item: StudyItemSummary) => {
     const nextCompleted = !item.effective_completed;
+    const shouldAutoArchive =
+      nextCompleted && autoArchiveCompleted && !item.is_archived;
     try {
-      const res = await api.toggleItemManual(item.id, nextCompleted);
+      const res = await api.toggleItemManual(
+        item.id,
+        nextCompleted,
+        shouldAutoArchive,
+      );
       if (shouldApply(res.revision)) {
-        let archivedNow = false;
-        if (nextCompleted && autoArchiveCompleted && !res.data.is_archived) {
-          const archiveRes = await api.archiveItem(item.id, true);
-          shouldApply(archiveRes.revision);
-          archivedNow = true;
+        const archivedNow =
+          shouldAutoArchive && res.data.is_archived && !item.is_archived;
+        if (archivedNow) {
+          syncArchivedItemsLocally([item.id], null);
         }
-        await fetchBacklog();
-        await fetchFocusQueue();
-        if (detailOpen && selectedItemId === item.id) {
+        await Promise.all([
+          fetchBacklog(),
+          fetchFocusQueue(),
+          archivedNow ? fetchActive() : Promise.resolve(),
+        ]);
+        if (
+          detailOpen &&
+          selectedItemId === item.id &&
+          !(archivedNow && !archivedFilter)
+        ) {
           await fetchDetail(item.id);
         }
         if (archivedNow) {
@@ -586,9 +728,15 @@ export function MainApp() {
     try {
       const res = await api.archiveItem(item.id, nextArchived);
       if (shouldApply(res.revision)) {
+        const leavesCurrentView = nextArchived !== archivedFilter;
+        if (detailOpen && selectedItemId === item.id && leavesCurrentView) {
+          setDetailOpen(false);
+          setSelectedItemId(null);
+          setDetail(null);
+        }
         await fetchBacklog();
         await fetchFocusQueue();
-        if (detailOpen && selectedItemId === item.id) {
+        if (detailOpen && selectedItemId === item.id && !leavesCurrentView) {
           await fetchDetail(item.id);
         }
         showInfo(nextArchived ? "Archived item." : "Restored item.");
@@ -650,23 +798,34 @@ export function MainApp() {
     current: boolean,
   ) => {
     const nextCompleted = !current;
+    const existingItem =
+      items.find((i) => i.id === itemId) ??
+      (detail && detail.item.id === itemId ? detail.item : null);
+    const wasArchived = existingItem?.is_archived ?? false;
+    const shouldAutoArchive =
+      nextCompleted && autoArchiveCompleted && !wasArchived;
     try {
-      const res = await api.toggleSubtopic(subtopicId, nextCompleted);
+      const res = await api.toggleSubtopic(
+        subtopicId,
+        nextCompleted,
+        shouldAutoArchive,
+      );
       if (shouldApply(res.revision)) {
-        let archivedNow = false;
-        if (
-          nextCompleted &&
-          autoArchiveCompleted &&
-          res.data.effective_completed &&
-          !res.data.is_archived
-        ) {
-          const archiveRes = await api.archiveItem(itemId, true);
-          shouldApply(archiveRes.revision);
-          archivedNow = true;
+        const archivedNow =
+          shouldAutoArchive && res.data.is_archived && !wasArchived;
+        if (archivedNow) {
+          syncArchivedItemsLocally([itemId], null);
         }
-        await fetchBacklog();
-        await fetchFocusQueue();
-        if (detailOpen && selectedItemId === itemId) {
+        await Promise.all([
+          fetchBacklog(),
+          fetchFocusQueue(),
+          archivedNow ? fetchActive() : Promise.resolve(),
+        ]);
+        if (
+          detailOpen &&
+          selectedItemId === itemId &&
+          !(archivedNow && !archivedFilter)
+        ) {
           await fetchDetail(itemId);
         }
         if (archivedNow) {
@@ -824,7 +983,11 @@ export function MainApp() {
         onOpenFocusWindow={() => {
           void api.toggleFocusWindow().catch(showError);
         }}
-        onOpenSettings={() => setSettingsModalOpen(true)}
+        onOpenSettings={() => {
+          setAutoArchiveNotice(null);
+          suppressDoneToastRef.current = false;
+          setSettingsModalOpen(true);
+        }}
       />
 
       {/* App Shell Main Content */}
@@ -902,15 +1065,24 @@ export function MainApp() {
 
       <SettingsModal
         open={settingsModalOpen}
-        onClose={() => setSettingsModalOpen(false)}
+        onClose={() => {
+          setSettingsModalOpen(false);
+          setAutoArchiveNotice(null);
+        }}
         onDone={() => {
           setSettingsModalOpen(false);
-          showInfo("Preferences saved.");
+          setAutoArchiveNotice(null);
+          if (!suppressDoneToastRef.current) {
+            showInfo("Preferences saved.");
+          }
+          suppressDoneToastRef.current = false;
         }}
         onExport={handleExport}
         onOpenHistory={() => {
           void api.toggleHistoryWindow().catch(showError);
         }}
+        onToggleAutoArchive={handleToggleAutoArchive}
+        autoArchiveNotice={autoArchiveNotice}
       />
 
       <ConfirmDeleteModal

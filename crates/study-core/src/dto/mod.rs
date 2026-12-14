@@ -8,8 +8,18 @@ use crate::domain::{FocusBucket, ItemCategory, UtcTimestamp};
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MutationEffects {
     pub backlog_item_id: Option<i64>,
+    #[serde(default)]
+    pub backlog_changed: bool,
     pub focus_changed: bool,
     pub session_changed: bool,
+}
+
+/// Result of batch-archiving all completed, non-archived study items.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArchiveCompletedResult {
+    pub archived_count: usize,
+    pub archived_item_ids: Vec<i64>,
+    pub stopped_session_id: Option<i64>,
 }
 
 /// Service return wrapper carrying both the response payload and its `MutationEffects`.

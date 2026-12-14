@@ -298,6 +298,20 @@ pub fn set_archived(
     Ok(changed > 0)
 }
 
+/// Lists IDs of all non-archived items that are effectively completed.
+pub fn list_completed_unarchived_ids(conn: &Connection) -> Result<Vec<i64>, CoreError> {
+    let mut stmt = conn.prepare(
+        "SELECT id
+         FROM v_study_items_effective
+         WHERE is_archived = 0 AND effective_completed = 1
+         ORDER BY id ASC",
+    )?;
+    let ids = stmt
+        .query_map([], |row| row.get(0))?
+        .collect::<Result<Vec<i64>, _>>()?;
+    Ok(ids)
+}
+
 /// Hard-deletes a `study_items` row; `study_sessions` preserve history via `ON DELETE SET NULL`.
 pub fn delete_item(conn: &Connection, item_id: i64) -> Result<bool, CoreError> {
     let changed = conn.execute("DELETE FROM study_items WHERE id = ?1", [item_id])?;
